@@ -1,0 +1,93 @@
+name: seal-build
+
+# Upstream commons-io 2.0.1 has no GitHub Actions CI; this workflow reproduces
+# the project's own Maven build (`mvn package`, which runs the surefire suite
+# configured in pom.xml) for the ali-security fork.
+#
+# Toolchain: the 2.0.1 release was built with JDK 1.5.0_22 (Build-Jdk in the
+# published manifest). No JDK 5 is obtainable on GitHub runners, so the code is
+# compiled and the tests are forked on the oldest JDK that is (Zulu JDK 6), via
+# commons-parent's own `java-1.6` profile (forked javac + surefire <jvm>), with
+# the pom's source/target 1.5. Maven 3.3.9 itself needs Java 7+, so Maven runs
+# on Temurin 8.
+
+on:
+  workflow_dispatch:
+    inputs:
+      test-filter:
+        description: "Surefire -Dtest selector; empty runs the full suite"
+        required: false
+        default: ""
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      MAVEN_VERSION: 3.3.9
+      ZULU6_TARBALL: zulu6.22.0.3-jdk6.0.119-linux_x64
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up JDK 8 (runs Maven)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "8"
+          cache: maven
+
+      - name: Cache Maven distribution and JDK 6
+        id: tools-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/tools
+          key: tools-${{ runner.os }}-${{ runner.arch }}-maven-${{ env.MAVEN_VERSION }}-${{ env.ZULU6_TARBALL }}
+
+      - name: Download Maven and JDK 6
+        if: steps.tools-cache.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p ~/tools
+          curl -fsSL "https://archive.apache.org/dist/maven/maven-3/${MAVEN_VERSION}/binaries/apache-maven-${MAVEN_VERSION}-bin.tar.gz" | tar xz -C ~/tools
+          curl -fsSL "https://cdn.azul.com/zulu/bin/${ZULU6_TARBALL}.tar.gz" | tar xz -C ~/tools
+
+      - name: Show toolchain
+        run: |
+          echo "$HOME/tools/apache-maven-${MAVEN_VERSION}/bin" >> "$GITHUB_PATH"
+          echo "JAVA_1_6_HOME=$HOME/tools/${ZULU6_TARBALL}" >> "$GITHUB_ENV"
+          "$HOME/tools/apache-maven-${MAVEN_VERSION}/bin/mvn" -v
+          "$HOME/tools/${ZULU6_TARBALL}/bin/java" -version
+
+      - name: Build and test
+        run: |
+          if [ -n "${{ inputs.test-filter }}" ]; then
+            mvn -B -V -Pjava-1.6 -DJAVA_1_6_HOME="$JAVA_1_6_HOME" -Dtest="${{ inputs.test-filter }}" -DfailIfNoTests=false clean package
+          else
+            mvn -B -V -Pjava-1.6 -DJAVA_1_6_HOME="$JAVA_1_6_HOME" clean package
+          fi
+
+      - name: Upload jar
+        uses: actions/upload-artifact@v4
+        with:
+          name: commons-io-jar
+          path: target/commons-io-2.0.1.jar
+          if-no-files-found: error
+
+      - name: Test summary and skipped tests
+        if: always()
+        run: |
+          python3 - <<'EOF'
+          import glob, xml.etree.ElementTree as ET
+          total = fail = err = skip = 0
+          skipped = []
+          for f in sorted(glob.glob("target/surefire-reports/TEST-*.xml")):
+              r = ET.parse(f).getroot()
+              total += int(r.get("tests", 0)); fail += int(r.get("failures", 0))
+              err += int(r.get("errors", 0)); skip += int(r.get("skipped", 0) or 0)
+              for tc in r.iter("testcase"):
+                  s = tc.find("skipped")
+                  if s is not None:
+                      skipped.append("%s.%s: %s" % (tc.get("classname"), tc.get("name"), s.get("message") or "no reason given by runner"))
+          print("SUREFIRE SUMMARY: tests run=%d, passed=%d, failures=%d, errors=%d, skipped=%d" % (total, total - fail - err - skip, fail, err, skip))
+          for line in skipped:
+              print("SKIPPED " + line)
+          EOF

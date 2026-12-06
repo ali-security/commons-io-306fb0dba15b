@@ -134,4 +134,28 @@ public class XmlStreamWriterTest extends TestCase {
     public void testEBCDICEncoding() throws IOException {
         checkXmlWriter("simple text in EBCDIC", "CP1047");
     }
+
+    /**
+     * CVE-2024-47554: a crafted XML prolog repeating "&lt;?xml" up to the
+     * prolog buffer limit must not make XmlStreamWriter consume excessive CPU.
+     */
+    public void testCraftedXmlPrologCpuConsumption() throws IOException {
+        StringBuilder prolog = new StringBuilder();
+        while (prolog.length() < 4090) {
+            prolog.append("<?xml");
+        }
+        prolog.append("?>");
+        String xml = prolog.toString();
+        long start = System.currentTimeMillis();
+        for (int i = 0; i < 1000; i++) {
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            XmlStreamWriter writer = new XmlStreamWriter(out);
+            writer.write(xml);
+            writer.close();
+            assertEquals("UTF-8", writer.getEncoding());
+        }
+        long elapsed = System.currentTimeMillis() - start;
+        assertTrue("Writing the crafted XML prologs took " + elapsed + " ms",
+                elapsed < 2000);
+    }
 }

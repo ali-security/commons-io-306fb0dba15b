@@ -34,6 +34,8 @@ import junit.framework.TestCase;
  * @author Alejandro Abdelnur
  */
 public class XmlStreamReaderTest extends TestCase {
+    private static final String XML7 = "xml-prolog-encoding-no-version";
+    private static final String XML6 = "xml-prolog-encoding-new-line";
     private static final String XML5 = "xml-prolog-encoding-spaced-single-quotes";
     private static final String XML4 = "xml-prolog-encoding-single-quotes";
     private static final String XML3 = "xml-prolog-encoding-double-quotes";
@@ -58,6 +60,14 @@ public class XmlStreamReaderTest extends TestCase {
         assertEquals(xmlReader.getEncoding(), encoding);
 
         is = getXmlStream("no-bom", XML5, encoding, encoding);
+        xmlReader = new XmlStreamReader(is);
+        assertEquals(xmlReader.getEncoding(), encoding);
+
+        is = getXmlStream("no-bom", XML6, encoding, encoding);
+        xmlReader = new XmlStreamReader(is);
+        assertEquals(xmlReader.getEncoding(), encoding);
+
+        is = getXmlStream("no-bom", XML7, encoding, encoding);
         xmlReader = new XmlStreamReader(is);
         assertEquals(xmlReader.getEncoding(), encoding);
     }
@@ -312,6 +322,57 @@ public class XmlStreamReaderTest extends TestCase {
         assertEquals(xmlReader.getEncoding(), "UTF-8");
     }
 
+    /**
+     * CVE-2024-47554: the encoding pattern must only match an "xml" processing
+     * instruction at the start of the input, not rescan from every later
+     * occurrence of "&lt;?xml".
+     */
+    public void testEncodingPatternAnchored() {
+        assertTrue(XmlStreamReader.ENCODING_PATTERN.matcher(
+                "<?xml version=\"1.0\" encoding=\"UTF-16\"?>").find());
+        assertFalse(XmlStreamReader.ENCODING_PATTERN.matcher(
+                "<root/><?xml version=\"1.0\" encoding=\"UTF-16\"?>").find());
+    }
+
+    /**
+     * CVE-2024-47554: a crafted input repeating "&lt;?xml" must not make the
+     * encoding pattern consume excessive CPU.
+     */
+    public void testEncodingPatternCraftedInputCpuConsumption() {
+        StringBuilder input = new StringBuilder();
+        for (int i = 0; i < 20000; i++) {
+            input.append("<?xml ");
+        }
+        long start = System.currentTimeMillis();
+        assertFalse(XmlStreamReader.ENCODING_PATTERN.matcher(input).find());
+        long elapsed = System.currentTimeMillis() - start;
+        assertTrue("Matching the crafted input took " + elapsed + " ms",
+                elapsed < 2000);
+    }
+
+    /**
+     * CVE-2024-47554: a crafted XML prolog repeating "&lt;?xml" up to the
+     * prolog buffer limit must not make XmlStreamReader consume excessive CPU.
+     */
+    public void testRawNoBomCraftedPrologCpuConsumption() throws Exception {
+        StringBuilder prolog = new StringBuilder();
+        while (prolog.length() < 4090) {
+            prolog.append("<?xml");
+        }
+        prolog.append('>');
+        byte[] bytes = prolog.toString().getBytes("UTF-8");
+        long start = System.currentTimeMillis();
+        for (int i = 0; i < 1000; i++) {
+            XmlStreamReader xmlReader = new XmlStreamReader(
+                    new ByteArrayInputStream(bytes));
+            assertEquals("UTF-8", xmlReader.getEncoding());
+            xmlReader.close();
+        }
+        long elapsed = System.currentTimeMillis() - start;
+        assertTrue("Reading the crafted XML prologs took " + elapsed + " ms",
+                elapsed < 2000);
+    }
+
     // XML Stream generator
 
     private static final int[] NO_BOM_BYTES = {};
@@ -333,6 +394,13 @@ public class XmlStreamReaderTest extends TestCase {
             "<root>{2}</root>");
     private static final MessageFormat XML_WITH_PROLOG = new MessageFormat(
             "<?xml version=\"1.0\"?>\n<root>{2}</root>");
+
+    private static final MessageFormat XML_WITH_PROLOG_AND_ENCODING_NEW_LINES = new MessageFormat(
+            "<?xml\nversion\n=\n\"1.0\"\nencoding\n=\n\"{1}\"\n?>\n<root>{2}</root>");
+
+    private static final MessageFormat XML_EXTERNAL_PARSED_ENTITY_NO_VERSION = new MessageFormat(
+            "<?xml\nencoding\n=\n\"{1}\"\n?>\n<root>{2}</root>");
+
     private static final MessageFormat XML_WITH_PROLOG_AND_ENCODING_DOUBLE_QUOTES = new MessageFormat(
             "<?xml version=\"1.0\" encoding=\"{1}\"?>\n<root>{2}</root>");
     private static final MessageFormat XML_WITH_PROLOG_AND_ENCODING_SINGLE_QUOTES = new MessageFormat(
@@ -351,6 +419,8 @@ public class XmlStreamReaderTest extends TestCase {
         XMLs.put(XML3, XML_WITH_PROLOG_AND_ENCODING_DOUBLE_QUOTES);
         XMLs.put(XML4, XML_WITH_PROLOG_AND_ENCODING_SINGLE_QUOTES);
         XMLs.put(XML5, XML_WITH_PROLOG_AND_ENCODING_SPACED_SINGLE_QUOTES);
+        XMLs.put(XML6, XML_WITH_PROLOG_AND_ENCODING_NEW_LINES);
+        XMLs.put(XML7, XML_EXTERNAL_PARSED_ENTITY_NO_VERSION);
     }
 
     /**
